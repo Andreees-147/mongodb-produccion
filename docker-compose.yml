@@ -1,0 +1,171 @@
+services:
+
+  mongo-primary:
+    image: mongo:8.0
+    container_name: mongo-primary
+    hostname: mongo-primary
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-primary-data:/data/db
+    networks:
+      - mongo-network
+    restart: unless-stopped
+
+  mongo-secondary-1:
+    image: mongo:8.0
+    container_name: mongo-secondary-1
+    hostname: mongo-secondary-1
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27018:27017"
+    volumes:
+      - mongo-secondary-1-data:/data/db
+    networks:
+      - mongo-network
+    restart: unless-stopped
+
+  mongo-secondary-2:
+    image: mongo:8.0
+    container_name: mongo-secondary-2
+    hostname: mongo-secondary-2
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27019:27017"
+    volumes:
+      - mongo-secondary-2-data:/data/db
+    networks:
+      - mongo-network
+    restart: unless-stopped
+
+  carga-python:
+    image: python:3.13-slim
+    container_name: carga-python
+    working_dir: /app
+    volumes:
+      - ./scripts:/app
+    command: >
+      sh -c "pip install --no-cache-dir pymongo &&
+             python carga_continua.py"
+    networks:
+      - mongo-network
+    depends_on:
+      - mongo-primary
+      - mongo-secondary-1
+      - mongo-secondary-2
+    profiles:
+      - carga
+  
+  lectura-secondary:
+    image: python:3.13-slim
+    container_name: lectura-secondary
+    working_dir: /app
+    volumes:
+      - ./scripts:/app
+    command: >
+      sh -c "pip install --no-cache-dir pymongo &&
+            python lectura_secondary.py"
+    networks:
+      - mongo-network
+    depends_on:
+      - mongo-primary
+      - mongo-secondary-1
+      - mongo-secondary-2
+    profiles:
+      - lectura
+
+  init-replica:
+    image: mongo:8.0
+    container_name: init-replica
+    volumes:
+      - ./scripts/init-replica.js:/scripts/init-replica.js:ro
+    command: >
+      bash -c "
+      until mongosh --host mongo-primary:27017
+      --quiet
+      --eval 'db.adminCommand(\"ping\").ok';
+      do
+        echo 'Esperando a MongoDB...';
+        sleep 2;
+      done;
+      mongosh
+      --host mongo-primary:27017
+      --file /scripts/init-replica.js
+      "
+    networks:
+      - mongo-network
+    depends_on:
+      - mongo-primary
+      - mongo-secondary-1
+      - mongo-secondary-2
+    profiles:
+      - inicializacion
+
+  carga-inicial:
+    image: mongo:8.0
+    container_name: carga-inicial
+    volumes:
+      - ./scripts/carga_inicial.js:/scripts/carga_inicial.js:ro
+    command: >
+      mongosh
+      --host mongo-primary:27017
+      --file /scripts/carga_inicial.js
+    networks:
+      - mongo-network
+    depends_on:
+      - mongo-primary
+      - mongo-secondary-1
+      - mongo-secondary-2
+    profiles:
+      - datos
+
+  crear-indices:
+    image: mongo:8.0
+    container_name: crear-indices
+    volumes:
+      - ./scripts/indices.js:/scripts/indices.js:ro
+    command: >
+      mongosh
+      --host mongo-primary:27017
+      --file /scripts/indices.js
+    networks:
+      - mongo-network
+    depends_on:
+      - mongo-primary
+      - mongo-secondary-1
+      - mongo-secondary-2
+    profiles:
+      - indices
+
+
+  prueba-indices:
+    image: mongo:8.0
+    container_name: prueba-indices
+    volumes:
+      - ./scripts/explain_indices.js:/scripts/explain_indices.js:ro
+    command:
+      - mongosh
+      - --quiet
+      - --host
+      - mongo-primary:27017
+      - --file
+      - /scripts/explain_indices.js
+    networks:
+      - mongo-network
+    depends_on:
+      - mongo-primary
+      - mongo-secondary-1
+      - mongo-secondary-2
+    profiles:
+      - rendimiento
+
+
+volumes:
+  mongo-primary-data:
+  mongo-secondary-1-data:
+  mongo-secondary-2-data:
+
+networks:
+  mongo-network:
+    driver: bridge
